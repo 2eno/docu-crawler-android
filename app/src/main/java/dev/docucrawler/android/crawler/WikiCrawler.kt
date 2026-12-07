@@ -2,6 +2,9 @@ package dev.docucrawler.android.crawler
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -20,6 +23,9 @@ import okhttp3.Response
 import org.jsoup.Jsoup
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.time.OffsetDateTime
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
@@ -253,7 +259,7 @@ class WikiCrawler(
 
             val file = File(outputDir, relPath)
             file.parentFile?.mkdirs()
-            file.writeText(buildFrontMatter(result.title, finalUrl) + result.markdown)
+            writeAtomically(file, buildFrontMatter(result.title, finalUrl) + result.markdown)
             pagesSaved.incrementAndGet()
             listener.onLog(LogLevel.SUCCESS, "✓ $relPath")
         } catch (e: CancellationException) {
@@ -277,7 +283,13 @@ class WikiCrawler(
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            val call = client.newCall(request)
+            // Blockierendes execute() bei Cancellation (Stop) sofort abbrechen statt Read-Timeout abzuwarten.
+            val canceller = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO) {
+                try { awaitCancellation() } finally { call.cancel() }
+            }
+            try {
+              call.execute().use { response ->
                 val code = response.code
                 if ((code == 429 || code in 500..599) && attempt < 3) {
                     val wait = response.header("Retry-After")?.toLongOrNull()?.times(1000)
@@ -307,7 +319,28 @@ class WikiCrawler(
                 }
                 val body = response.body?.string() ?: throw IOException("Leere Antwort")
                 return response.request.url to body
-            } ?: continue
+              } ?: continue
+            } catch (e: IOException) {
+                currentCoroutineContext().ensureActive() // abgebrochener Call -> CancellationException statt Fehler
+                throw e
+            } finally {
+                canceller.cancel()
+            }
+        }
+    }
+
+    /** Schreibt in eine temporäre Datei und benennt sie um – nie halb geschriebene Zieldateien. */
+    private fun writeAtomically(file: File, text: String) {
+        val tmp = File(file.path + ".tmp")
+        try {
+            tmp.writeText(text)
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            tmp.delete()
         }
     }
 
