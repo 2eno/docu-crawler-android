@@ -194,8 +194,8 @@ class WikiCrawlerTest {
         assertTrue(logs.any { it.contains("Benutzername/Passwort falsch?") })
 
         // Andere Domain ⇒ kein Authorization-Header
-        assertFalse(HttpCredentials("other.org", null, "u", "p").appliesTo(host))
-        assertTrue(HttpCredentials("www.follow.de", null, "u", "p").appliesTo("follow.de"))
+        assertFalse(HttpCredentials("other.org", null, "u", "p").appliesTo("http", host, 80))
+        assertTrue(HttpCredentials("www.follow.de", null, "u", "p").appliesTo("http", "follow.de", 80))
     }
 
     private fun savedFiles(): List<String> {

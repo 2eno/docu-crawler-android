@@ -123,7 +123,7 @@ class WikiCrawler(
                 (config.contentSelector?.takeIf { it.isNotBlank() }?.let { " · Selektor '$it'" } ?: "")
         )
         val hasCookies = !cookieProvider.cookieHeaderFor(start.toString()).isNullOrBlank()
-        val hasAuth = httpAuth?.appliesTo(start.host) == true
+        val hasAuth = httpAuth?.appliesTo(start.scheme, start.host, start.port) == true
         if (hasAuth) listener.onLog(LogLevel.INFO, "HTTP-Authentifizierung aktiv (Benutzer '${httpAuth!!.username}').")
         if (!hasCookies && !hasAuth) {
             listener.onLog(LogLevel.WARN, "Keine Session-Cookies vorhanden – crawle anonym.")
@@ -389,7 +389,7 @@ class WikiCrawler(
             val cookie = cookieProvider.cookieHeaderFor(url)
             val builder = req.newBuilder()
             if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
-            if (httpAuth != null && httpAuth.appliesTo(req.url.host) && req.header("Authorization") == null) {
+            if (httpAuth != null && httpAuth.appliesTo(req.url.scheme, req.url.host, req.url.port) && req.header("Authorization") == null) {
                 builder.header("Authorization", httpAuth.basicHeader())
             }
             val newReq = builder.build()
