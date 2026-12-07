@@ -5,6 +5,8 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -325,5 +327,39 @@ class WikiCrawlerTest {
         assertTrue(snapshot.all { it.activeUrls.size <= 3 && it.maxDepth == 3 })
         assertEquals(3, snapshot.last().level)
         assertTrue(snapshot.last().activeUrls.isEmpty())
+    }
+
+    @Test fun `cancel during hanging response stops crawl quickly`() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+        }
+        kotlinx.coroutines.runBlocking {
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) { crawler(depth = 1, cookie = null).run() }
+            while (server.requestCount == 0) kotlinx.coroutines.delay(10)
+            val start = System.nanoTime()
+            job.cancelAndJoin()
+            val ms = (System.nanoTime() - start) / 1_000_000
+            assertTrue("Stop dauerte $ms ms", ms < 1000)
+        }
+    }
+
+    @Test fun `failed image download leaves no part file`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/img/a.png" -> MockResponse().setHeader("Content-Type", "image/png")
+                    .setBody(okio.Buffer().write(ByteArray(500)))
+                    .setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+                "/img/big.png" -> MockResponse().setHeader("Content-Type", "image/png")
+                    .setChunkedBody(okio.Buffer().write(ByteArray(5000)), 512)
+                else -> MockResponse().setHeader("Content-Type", "text/html")
+                    .setBody("<html><body><main><p>x</p><img src='/img/a.png'><img src='/img/big.png'></main></body></html>")
+            }
+        }
+        val summary = crawler(depth = 0, cookie = null, downloadImages = true).run()
+        assertEquals(0, summary.imagesSaved)
+        val assets = tmp.root.resolve("out/assets").listFiles().orEmpty().map { it.name }
+        assertTrue(assets.toString(), assets.isEmpty())
+        assertTrue(tmp.root.resolve("out").walkTopDown().none { it.name.endsWith(".part") || it.name.endsWith(".tmp") })
     }
 }

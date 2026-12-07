@@ -5,6 +5,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,7 +27,7 @@ class ImageDownloader(
     private val log: (LogLevel, String) -> Unit,
 ) {
     /** URL → relativer Pfad ab Projektordner (`assets/…`), oder "" wenn nicht ladbar. */
-    private val cache = ConcurrentHashMap<String, String>()
+    private val cache = ConcurrentHashMap<String, CompletableFuture<String>>()
 
     val saved = AtomicInteger()
     val failed = AtomicInteger()
@@ -34,7 +35,26 @@ class ImageDownloader(
 
     /** Liefert `assets/<datei>` (relativ zum Projektordner) oder `null`, wenn das Bild nicht geladen wurde. */
     fun localPathFor(url: String): String? =
-        cache.computeIfAbsent(url) { download(it) }.ifEmpty { null }
+        resolve(url).ifEmpty { null }
+
+    /**
+     * Netzwerk-IO läuft außerhalb von `computeIfAbsent` (das hält die Bin-Sperre): pro URL wird nur ein Future
+     * eingetragen; wer es einträgt, lädt, alle anderen warten nur auf genau diese URL.
+     */
+    private fun resolve(url: String): String {
+        cache[url]?.let { return it.join() }
+        val mine = CompletableFuture<String>()
+        val existing = cache.putIfAbsent(url, mine) ?: run {
+            try {
+                mine.complete(download(url))
+            } catch (t: Throwable) {
+                mine.complete("")
+                throw t
+            }
+            return mine.join()
+        }
+        return existing.join()
+    }
 
     /**
      * Probiert die Kandidaten der Reihe nach (z. B. Original → Vorschaubild) und liefert den ersten,
@@ -45,6 +65,7 @@ class ImageDownloader(
 
     private fun download(url: String): String {
         val httpUrl = url.toHttpUrlOrNull() ?: return ""
+        var tmp: File? = null
         return try {
             val request = Request.Builder()
                 .url(httpUrl)
@@ -70,17 +91,18 @@ class ImageDownloader(
                 val relPath = "$ASSETS_DIR/${fileName(httpUrl, type)}"
                 val target = File(projectDir, relPath)
                 target.parentFile?.mkdirs()
-                val tmp = File(target.path + ".part")
+                val part = File(target.path + ".part")
+                tmp = part
                 var written = 0L
                 body.byteStream().use { input ->
-                    tmp.outputStream().use { out ->
+                    part.outputStream().use { out ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
                             val n = input.read(buffer)
                             if (n < 0) break
                             written += n
                             if (written > maxBytes) {
-                                out.close(); tmp.delete()
+                                out.close()
                                 log(LogLevel.WARN, "  Bild zu groß (> ${maxBytes / 1024} KB), übersprungen: $url")
                                 return ""
                             }
@@ -88,9 +110,7 @@ class ImageDownloader(
                         }
                     }
                 }
-                if (!tmp.renameTo(target)) {
-                    tmp.delete(); return ""
-                }
+                if (!part.renameTo(target)) return ""
                 saved.incrementAndGet()
                 bytes.addAndGet(written)
                 log(LogLevel.SUCCESS, "  🖼 $relPath")
@@ -100,6 +120,8 @@ class ImageDownloader(
             failed.incrementAndGet()
             log(LogLevel.WARN, "  Bild fehlgeschlagen: $url (${e.message ?: e.javaClass.simpleName})")
             ""
+        } finally {
+            tmp?.delete() // nach erfolgreichem Rename existiert die Datei nicht mehr; sonst Fehlerrest entfernen
         }
     }
 
