@@ -20,7 +20,7 @@ class WebViewCookieProvider(
         val live = cookieManager.getCookie(url)
         if (!live.isNullOrBlank()) return live
         val host = runCatching { java.net.URI(url).host }.getOrNull()
-        return if (host != null && snapshotHost != null && host.endsWith(snapshotHost, ignoreCase = true)) {
+        return if (host != null && snapshotHost != null && hostMatches(host, snapshotHost)) {
             snapshotHeader
         } else null
     }
@@ -30,4 +30,13 @@ class WebViewCookieProvider(
     }
 
     fun flush() = cookieManager.flush()
+
+    companion object {
+        /** Exakter Host oder echte Subdomain (`.`+Domain); `notevil.com` passt nicht zu `evil.com`. */
+        internal fun hostMatches(host: String, domain: String): Boolean {
+            val h = host.lowercase()
+            val d = domain.lowercase().trimStart('.')
+            return d.isNotEmpty() && (h == d || h.endsWith(".$d"))
+        }
+    }
 }

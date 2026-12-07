@@ -293,7 +293,11 @@ fun LoginScreen(vm: MainViewModel, onDone: () -> Unit) {
             request = req,
             initialUsername = lastSubmittedAuth?.takeIf { it.host == req.host }?.username.orEmpty(),
             onSubmit = { user, pass ->
-                val creds = HttpCredentials(req.host, req.realm, user, pass)
+                val origin = runCatching { java.net.URI(currentUrl) }.getOrNull()
+                    ?.takeIf { it.host.equals(req.host, ignoreCase = true) }
+                val originScheme = origin?.scheme?.lowercase()
+                val originPort = origin?.let { it.port.takeIf { p -> p != -1 } ?: if (originScheme == "https") 443 else 80 }
+                val creds = HttpCredentials(req.host, req.realm, user, pass, originScheme, originPort)
                 lastSubmittedAuth = creds
                 SessionRepository.rememberHttpAuth(creds)
                 authRequest = null

@@ -59,7 +59,10 @@ object SessionRepository {
         }
         val header = mergeCookieHeaders(sources)
         val host = runCatching { URI(url).host }.getOrNull().orEmpty()
-        val auth = pendingHttpAuth?.takeIf { it.appliesTo(host) }
+        val uri = runCatching { URI(url) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase().orEmpty()
+        val port = uri?.port?.takeIf { it != -1 } ?: if (scheme == "https") 443 else 80
+        val auth = pendingHttpAuth?.takeIf { it.appliesTo(scheme, host, port) }
         if (header.isBlank() && auth == null) {
             _session.value = null
             return null
