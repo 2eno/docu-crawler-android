@@ -23,6 +23,8 @@ data class CrawlConfig(
     val preferOriginalImages: Boolean = false,
     /** Maximale Größe eines Bildes in Bytes. */
     val maxImageBytes: Long = 5L * 1024 * 1024,
+    /** Maximale Größe einer HTML-Seite in Bytes; größere Antworten werden als Fehler verworfen. */
+    val maxHtmlBytes: Long = 10L * 1024 * 1024,
     /** Optionaler CSS-Selektor für den Hauptinhalt, z. B. `main`, `article`, `#mw-content-text`. */
     val contentSelector: String? = null,
     /** Nur Links unterhalb des Pfad-Präfixes der Start-URL verfolgen (sonst: ganze Domain). */

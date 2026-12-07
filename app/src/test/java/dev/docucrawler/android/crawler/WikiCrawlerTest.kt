@@ -62,6 +62,7 @@ class WikiCrawlerTest {
         auth: HttpCredentials? = null,
         concurrency: Int = 4,
         maxPages: Int = 0,
+        maxHtmlBytes: Long = 10L * 1024 * 1024,
         downloadImages: Boolean = false,
         preferOriginals: Boolean = false,
         progressLog: MutableList<WikiCrawler.CrawlProgress> = mutableListOf(),
@@ -74,6 +75,7 @@ class WikiCrawlerTest {
                 delayMs = 0,
                 concurrency = concurrency,
                 maxPages = maxPages,
+                maxHtmlBytes = maxHtmlBytes,
                 downloadImages = downloadImages,
                 preferOriginalImages = preferOriginals,
                 maxImageBytes = 1000,
@@ -133,6 +135,35 @@ class WikiCrawlerTest {
         assertEquals(0, summary.pagesSaved)
         assertTrue(logs.any { it.contains("Keine Session-Cookies") })
         assertTrue(logs.any { it.contains("Weiterleitung aus dem Bereich") })
+    }
+
+    @Test fun `redirect to out-of-scope host triggers no request`() = runTest {
+        val other = MockWebServer()
+        other.start()
+        try {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(302)
+                    .setHeader("Location", other.url("/secret").toString())
+            }
+            val logs = mutableListOf<String>()
+            val summary = crawler(depth = 1, cookie = "session=abc", logs = logs).run()
+            assertEquals(0, other.requestCount)
+            assertEquals(0, summary.pagesSaved)
+            assertTrue(logs.any { it.contains("Weiterleitung aus dem Bereich") })
+        } finally {
+            other.shutdown()
+        }
+    }
+
+    @Test fun `oversized html is aborted and logged as error`() = runTest {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = page("Big").setBody("<html><body><main>" + "x".repeat(5000) + "</main></body></html>")
+        }
+        val logs = mutableListOf<String>()
+        val summary = crawler(depth = 0, cookie = "session=abc", logs = logs, maxHtmlBytes = 1000).run()
+        assertEquals(0, summary.pagesSaved)
+        assertEquals(1, summary.errors)
+        assertTrue(logs.any { it.startsWith("ERROR") && it.contains("zu groß") })
     }
 
     @Test fun `http basic auth is sent preemptively and only to the same host`() = runTest {

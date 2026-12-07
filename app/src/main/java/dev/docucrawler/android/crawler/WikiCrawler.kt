@@ -73,12 +73,15 @@ class WikiCrawler(
     private val client: OkHttpClient = (clientOverride ?: OkHttpClient()).newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .callTimeout(120, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(MAX_CONCURRENCY, 5, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply { maxRequests = MAX_CONCURRENCY; maxRequestsPerHost = MAX_CONCURRENCY })
         // Network-Interceptor: läuft für jeden Redirect-Hop einzeln → Cookies immer passend zur Ziel-URL.
         .addNetworkInterceptor(SessionInterceptor())
         .build()
+
+    /** Seiten-Requests folgen Redirects manuell, damit jedes Ziel vor dem Request gegen den Scope geprüft wird. */
+    private val pageClient: OkHttpClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     private val images: ImageDownloader? = if (config.downloadImages) {
         ImageDownloader(client, outputDir, userAgent, config.maxImageBytes) { level, msg -> listener.onLog(level, msg) }
@@ -265,8 +268,10 @@ class WikiCrawler(
     }
 
     /** Lädt eine Seite; gibt `null` zurück, wenn sie kein HTML ist oder nicht geladen werden konnte. */
-    private suspend fun fetch(url: HttpUrl): Pair<HttpUrl, String>? {
+    private suspend fun fetch(startUrl: HttpUrl): Pair<HttpUrl, String>? {
+        var url = startUrl
         var attempt = 0
+        var hops = 0
         while (true) {
             attempt++
             val request = Request.Builder()
@@ -277,8 +282,27 @@ class WikiCrawler(
                 .get()
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            pageClient.newCall(request).execute().use { response ->
                 val code = response.code
+                if (code in REDIRECT_CODES) {
+                    val target = response.header("Location")?.let { url.resolve(it) }
+                    if (target == null || ++hops > MAX_REDIRECTS) {
+                        errors.incrementAndGet()
+                        listener.onLog(LogLevel.ERROR, "✗ $url: ungültige oder zu viele Weiterleitungen")
+                        return null
+                    }
+                    if (!UrlUtils.isInScope(target, start, pathPrefix)) {
+                        skipped.incrementAndGet()
+                        listener.onLog(
+                            LogLevel.WARN,
+                            "Weiterleitung aus dem Bereich heraus ($target) – nicht verfolgt, evtl. Login/Session abgelaufen."
+                        )
+                        return null
+                    }
+                    url = target
+                    attempt--
+                    return@use null
+                }
                 if ((code == 429 || code in 500..599) && attempt < 3) {
                     val wait = response.header("Retry-After")?.toLongOrNull()?.times(1000)
                         ?: (config.delayMs.coerceAtLeast(1000) * attempt * 2)
@@ -305,8 +329,12 @@ class WikiCrawler(
                     listener.onLog(LogLevel.DEBUG, "Kein HTML ($contentType): $url")
                     return null
                 }
-                val body = response.body?.string() ?: throw IOException("Leere Antwort")
-                return response.request.url to body
+                val rb = response.body ?: throw IOException("Leere Antwort")
+                val max = config.maxHtmlBytes
+                if (rb.contentLength() > max) throw IOException("HTML-Antwort zu groß (> ${max / 1024} KB)")
+                val source = rb.source()
+                if (source.request(max + 1)) throw IOException("HTML-Antwort zu groß (> ${max / 1024} KB)")
+                return response.request.url to rb.string()
             } ?: continue
         }
     }
@@ -373,6 +401,8 @@ class WikiCrawler(
 }
 
 private const val MAX_CONCURRENCY = 16
+private const val MAX_REDIRECTS = 10
+private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 private const val IDLE_POLL_MS = 50L
 
 enum class LogLevel { DEBUG, INFO, SUCCESS, WARN, ERROR }
